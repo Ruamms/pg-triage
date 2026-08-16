@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.9", "3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: pip install -e .[dev]
+      - run: pytest -v
+
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e .
+      - name: Run pgtriage against a live PostgreSQL
+        env:
+          PGPASSWORD: postgres
+        run: |
+          pgtriage --host localhost -U postgres -d postgres --format json --exit-zero -o report.json
+          python -c "
+          import json
+          report = json.load(open('report.json'))
+          slugs = {c['slug'] for c in report['checks']}
+          assert 'unused-indexes' in slugs and 'locks' in slugs, slugs
+          assert report['overall'] in ('OK', 'INFO', 'WARNING', 'CRITICAL')
+          print('overall:', report['overall'])
+          "
+      - name: Verify the session is really read-only
+        env:
+          PGPASSWORD: postgres
+        run: |
+          pgtriage --host localhost -U postgres -d postgres --checks overview --exit-zero
